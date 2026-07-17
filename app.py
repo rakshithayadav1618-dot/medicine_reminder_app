@@ -14,9 +14,23 @@ def init_db(db_path):
             name TEXT NOT NULL,
             time TEXT NOT NULL,
             dosage TEXT NOT NULL,
+            frequency TEXT NOT NULL DEFAULT 'daily',
+            days_of_week TEXT,
+            notes TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    cursor = conn.execute('PRAGMA table_info(reminders)')
+    columns = [row[1] for row in cursor.fetchall()]
+    if 'frequency' not in columns:
+        conn.execute("ALTER TABLE reminders ADD COLUMN frequency TEXT NOT NULL DEFAULT 'daily'")
+    if 'days_of_week' not in columns:
+        conn.execute("ALTER TABLE reminders ADD COLUMN days_of_week TEXT")
+    if 'notes' not in columns:
+        conn.execute("ALTER TABLE reminders ADD COLUMN notes TEXT")
+    if 'active' not in columns:
+        conn.execute("ALTER TABLE reminders ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
     conn.commit()
     conn.close()
 
@@ -56,6 +70,15 @@ def create_app(db_path=DATABASE_NAME):
                     <input id="name" placeholder="Medicine name" required>
                     <input id="time" type="time" required>
                     <input id="dosage" placeholder="Dosage" required>
+                    <select id="frequency">
+                        <option value="daily">Daily</option>
+                        <option value="every_other_day">Every other day</option>
+                        <option value="weekly">Weekly</option>
+                        <option value="custom">Custom</option>
+                    </select>
+                    <input id="days_of_week" placeholder="Days (e.g. Mon,Wed)">
+                    <textarea id="notes" placeholder="Notes (optional)" rows="3"></textarea>
+                    <label><input id="active" type="checkbox" checked> Active reminder</label>
                     <input id="reminder-id" class="hidden">
                     <div class="actions">
                         <button type="submit" id="submit-btn">Save Reminder</button>
@@ -77,9 +100,12 @@ def create_app(db_path=DATABASE_NAME):
                         list.innerHTML = '<li>No reminders yet.</li>';
                         return;
                     }
+                    const escapeHtml = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                     data.forEach(item => {
                         const li = document.createElement('li');
-                        li.innerHTML = `<div><strong>${item.name}</strong><br><span class="muted">${item.time} • ${item.dosage}</span></div><div class="actions"><button onclick="editReminder(${item.id}, '${item.name}', '${item.time}', '${item.dosage}')">Edit</button><button class="secondary" onclick="deleteReminder(${item.id})">Delete</button></div>`;
+                        const daysLabel = item.days_of_week ? ` • ${escapeHtml(item.days_of_week)}` : '';
+                        const noteLabel = item.notes ? `<div class="muted">${escapeHtml(item.notes)}</div>` : '';
+                        li.innerHTML = `<div><strong>${escapeHtml(item.name)}</strong><br><span class="muted">${escapeHtml(item.time)} • ${escapeHtml(item.dosage)} • ${escapeHtml(item.frequency || 'daily')}${daysLabel}</span>${noteLabel}</div><div class="actions"><button onclick="editReminder(${item.id}, '${escapeHtml(item.name).replace(/'/g, "\\'")}', '${escapeHtml(item.time).replace(/'/g, "\\'")}', '${escapeHtml(item.dosage).replace(/'/g, "\\'")}', '${escapeHtml(item.frequency || 'daily').replace(/'/g, "\\'")}', '${escapeHtml(item.days_of_week || '').replace(/'/g, "\\'")}', '${escapeHtml(item.notes || '').replace(/'/g, "\\'")}', ${item.active})">Edit</button><button class="secondary" onclick="deleteReminder(${item.id})">Delete</button></div>`;
                         list.appendChild(li);
                     });
                 }
@@ -91,12 +117,16 @@ def create_app(db_path=DATABASE_NAME):
                     }
                 }
 
-                function editReminder(id, name, time, dosage) {
+                function editReminder(id, name, time, dosage, frequency, daysOfWeek, notes, active) {
                     editingId = id;
                     document.getElementById('reminder-id').value = id;
                     document.getElementById('name').value = name;
                     document.getElementById('time').value = time;
                     document.getElementById('dosage').value = dosage;
+                    document.getElementById('frequency').value = frequency || 'daily';
+                    document.getElementById('days_of_week').value = daysOfWeek || '';
+                    document.getElementById('notes').value = notes || '';
+                    document.getElementById('active').checked = active !== false;
                     document.getElementById('submit-btn').textContent = 'Update Reminder';
                     document.getElementById('cancel-btn').classList.remove('hidden');
                 }
@@ -117,6 +147,10 @@ def create_app(db_path=DATABASE_NAME):
                         name: document.getElementById('name').value,
                         time: document.getElementById('time').value,
                         dosage: document.getElementById('dosage').value,
+                        frequency: document.getElementById('frequency').value,
+                        days_of_week: document.getElementById('days_of_week').value,
+                        notes: document.getElementById('notes').value,
+                        active: document.getElementById('active').checked,
                     };
                     const id = document.getElementById('reminder-id').value;
                     const method = id ? 'PUT' : 'POST';
@@ -141,14 +175,18 @@ def create_app(db_path=DATABASE_NAME):
     @app.get('/api/reminders')
     def list_reminders():
         conn = sqlite3.connect(db_path)
-        rows = conn.execute('SELECT id, name, time, dosage, created_at FROM reminders ORDER BY time').fetchall()
+        rows = conn.execute('SELECT id, name, time, dosage, frequency, days_of_week, notes, active, created_at FROM reminders ORDER BY time').fetchall()
         conn.close()
         return jsonify([{
             'id': row[0],
             'name': row[1],
             'time': row[2],
             'dosage': row[3],
-            'created_at': row[4],
+            'frequency': row[4] or 'daily',
+            'days_of_week': row[5] or '',
+            'notes': row[6] or '',
+            'active': bool(row[7]),
+            'created_at': row[8],
         } for row in rows])
 
     @app.post('/api/reminders')
@@ -157,20 +195,34 @@ def create_app(db_path=DATABASE_NAME):
         name = (payload.get('name') or '').strip()
         time_value = (payload.get('time') or '').strip()
         dosage = (payload.get('dosage') or '').strip()
+        frequency = (payload.get('frequency') or 'daily').strip() or 'daily'
+        days_value = payload.get('days_of_week', '')
+        notes = (payload.get('notes') or '').strip()
+        active = payload.get('active', True)
 
         if not name or not time_value or not dosage:
             return jsonify({'error': 'name, time, and dosage are required'}), 400
 
+        if isinstance(days_value, list):
+            days_value = ','.join([str(item).strip() for item in days_value if str(item).strip()])
+        else:
+            days_value = str(days_value or '').strip()
+
+        if isinstance(active, str):
+            active = active.lower() in {'1', 'true', 'yes', 'on'}
+        elif not isinstance(active, bool):
+            active = bool(active)
+
         conn = sqlite3.connect(db_path)
         cursor = conn.execute(
-            'INSERT INTO reminders (name, time, dosage) VALUES (?, ?, ?)',
-            (name, time_value, dosage)
+            'INSERT INTO reminders (name, time, dosage, frequency, days_of_week, notes, active) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (name, time_value, dosage, frequency, days_value, notes, int(active))
         )
         conn.commit()
         reminder_id = cursor.lastrowid
         conn.close()
 
-        return jsonify({'id': reminder_id, 'name': name, 'time': time_value, 'dosage': dosage}), 201
+        return jsonify({'id': reminder_id, 'name': name, 'time': time_value, 'dosage': dosage, 'frequency': frequency, 'days_of_week': days_value, 'notes': notes, 'active': bool(active)}), 201
 
     @app.put('/api/reminders/<int:reminder_id>')
     def update_reminder(reminder_id):
@@ -178,14 +230,28 @@ def create_app(db_path=DATABASE_NAME):
         name = (payload.get('name') or '').strip()
         time_value = (payload.get('time') or '').strip()
         dosage = (payload.get('dosage') or '').strip()
+        frequency = (payload.get('frequency') or 'daily').strip() or 'daily'
+        days_value = payload.get('days_of_week', '')
+        notes = (payload.get('notes') or '').strip()
+        active = payload.get('active', True)
 
         if not name or not time_value or not dosage:
             return jsonify({'error': 'name, time, and dosage are required'}), 400
 
+        if isinstance(days_value, list):
+            days_value = ','.join([str(item).strip() for item in days_value if str(item).strip()])
+        else:
+            days_value = str(days_value or '').strip()
+
+        if isinstance(active, str):
+            active = active.lower() in {'1', 'true', 'yes', 'on'}
+        elif not isinstance(active, bool):
+            active = bool(active)
+
         conn = sqlite3.connect(db_path)
         cursor = conn.execute(
-            'UPDATE reminders SET name = ?, time = ?, dosage = ? WHERE id = ?',
-            (name, time_value, dosage, reminder_id)
+            'UPDATE reminders SET name = ?, time = ?, dosage = ?, frequency = ?, days_of_week = ?, notes = ?, active = ? WHERE id = ?',
+            (name, time_value, dosage, frequency, days_value, notes, int(active), reminder_id)
         )
         conn.commit()
         conn.close()
@@ -193,7 +259,7 @@ def create_app(db_path=DATABASE_NAME):
         if cursor.rowcount == 0:
             return jsonify({'error': 'reminder not found'}), 404
 
-        return jsonify({'id': reminder_id, 'name': name, 'time': time_value, 'dosage': dosage})
+        return jsonify({'id': reminder_id, 'name': name, 'time': time_value, 'dosage': dosage, 'frequency': frequency, 'days_of_week': days_value, 'notes': notes, 'active': bool(active)})
 
     @app.delete('/api/reminders/<int:reminder_id>')
     def delete_reminder(reminder_id):

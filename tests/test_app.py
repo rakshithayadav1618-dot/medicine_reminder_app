@@ -36,6 +36,24 @@ class MedicineReminderAppTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]['name'], 'Paracetamol')
 
+    def test_create_flexible_reminder(self):
+        response = self.client.post('/api/reminders', json={
+            'name': 'Vitamin D',
+            'time': '09:00',
+            'dosage': '1 capsule',
+            'frequency': 'weekly',
+            'days_of_week': 'Mon,Wed',
+            'notes': 'Take after breakfast',
+            'active': True
+        })
+        self.assertEqual(response.status_code, 201)
+
+        data = response.get_json()
+        self.assertEqual(data['frequency'], 'weekly')
+        self.assertEqual(data['days_of_week'], 'Mon,Wed')
+        self.assertEqual(data['notes'], 'Take after breakfast')
+        self.assertTrue(data['active'])
+
     def test_delete_reminder(self):
         created = self.client.post('/api/reminders', json={
             'name': 'Vitamin D',
